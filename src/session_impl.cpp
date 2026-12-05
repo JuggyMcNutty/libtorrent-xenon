@@ -2158,6 +2158,11 @@ namespace {
 			// https://www.bittorrent.org/beps/bep_0032.html
 			// https://www.bittorrent.org/beps/bep_0045.html
 			if (!routes.empty()) expand_unspecified_address(ifs, routes, eps);
+#elif TORRENT_XSDK
+			// XAM refuses to bind a socket to any one address, even the console's
+			// own (WSAEADDRNOTAVAIL); only 0.0.0.0 works. So keep the unspecified
+			// address rather than expanding it to eth0's.
+			TORRENT_UNUSED(routes);
 #else
 			expand_unspecified_address(ifs, routes, eps);
 #endif
