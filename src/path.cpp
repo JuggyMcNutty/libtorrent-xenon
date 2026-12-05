@@ -110,6 +110,9 @@ POSSIBILITY OF SUCH DAMAGE.
 
 #include "libtorrent/aux_/disable_warnings_pop.hpp"
 #include "libtorrent/aux_/storage_utils.hpp" // copy_file
+#if TORRENT_XSDK
+#include "libtorrent/aux_/xsdk_file64.h"
+#endif
 
 #if defined(TORRENT_WINDOWS) || defined(TORRENT_OS2)
 #define TORRENT_SEPARATOR "\\"
@@ -303,6 +306,22 @@ namespace {
 
 		// posix version
 
+#if TORRENT_XSDK
+		// newlib's st_size is 32 bits on the console; ask the kernel. FATX and
+		// FAT32 have no links, so dont_follow_links changes nothing.
+		TORRENT_UNUSED(flags);
+		struct ::xsdk64_stat st{};
+		if (::xsdk64_stat(f.c_str(), &st) < 0)
+		{
+			ec.assign(errno, system_category());
+			return;
+		}
+		s->file_size = st.size;
+		s->atime = std::uint64_t(st.atime);
+		s->mtime = std::uint64_t(st.mtime);
+		s->ctime = std::uint64_t(st.ctime);
+		s->mode = st.is_directory ? file_status::directory : file_status::regular_file;
+#else
 		struct ::stat ret{};
 		int retval;
 		if (flags & dont_follow_links)
@@ -318,7 +337,9 @@ namespace {
 		// make sure the _FILE_OFFSET_BITS define worked
 		// on this platform. It's supposed to make file
 		// related functions support 64-bit offsets.
+#if !TORRENT_XSDK
 		static_assert(sizeof(ret.st_size) >= 8, "64 bit file operations are required");
+#endif
 
 		s->file_size = ret.st_size;
 		s->atime = std::uint64_t(ret.st_atime);
@@ -332,6 +353,7 @@ namespace {
 			| (S_ISCHR(ret.st_mode) ? file_status::character_special : 0)
 			| (S_ISBLK(ret.st_mode) ? file_status::block_special : 0)
 			| (S_ISSOCK(ret.st_mode) ? file_status::socket : 0);
+#endif // TORRENT_XSDK
 
 #endif // TORRENT_WINDOWS
 	}
@@ -439,7 +461,11 @@ namespace {
 		bool const try_link = true;
 #else
 		struct ::stat st{};
+#if TORRENT_XSDK
+		if (::stat(n_exist.c_str(), &st) < 0)
+#else
 		if (::lstat(n_exist.c_str(), &st) < 0)
+#endif
 		{
 			ec.assign(errno, system_category());
 			return;

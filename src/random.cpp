@@ -37,6 +37,12 @@ POSSIBILITY OF SUCH DAMAGE.
 #include "libtorrent/error_code.hpp"
 #include "libtorrent/aux_/throw.hpp"
 
+#if TORRENT_USE_GETENTROPY
+#include <unistd.h>
+#include <algorithm>
+#include <cerrno>
+#endif
+
 #if defined BOOST_NO_CXX11_THREAD_LOCAL
 #include <mutex>
 #endif
@@ -144,6 +150,19 @@ namespace aux {
 			int r = RAND_bytes(reinterpret_cast<unsigned char*>(buffer.data())
 				, int(buffer.size()));
 			if (r != 1) aux::throw_ex<system_error>(errors::no_entropy);
+#elif TORRENT_USE_GETENTROPY
+			// getentropy fills at most 256 bytes a call (the console's is the
+			// kernel's RNG, XeCryptRandom).
+			char* p = buffer.data();
+			std::size_t left = static_cast<std::size_t>(buffer.size());
+			while (left > 0)
+			{
+				std::size_t const n = std::min(left, std::size_t(256));
+				if (::getentropy(p, n) != 0)
+					aux::throw_ex<system_error>(error_code(errno, generic_category()));
+				p += n;
+				left -= n;
+			}
 #elif TORRENT_USE_GETRANDOM
 			ssize_t const r = ::getrandom(buffer.data(), static_cast<std::size_t>(buffer.size()), 0);
 			if (r == ssize_t(buffer.size())) return;

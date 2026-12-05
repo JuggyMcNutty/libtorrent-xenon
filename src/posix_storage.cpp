@@ -45,7 +45,7 @@ POSSIBILITY OF SUCH DAMAGE.
 
 using namespace libtorrent::flags; // for flag operators
 
-#ifndef TORRENT_WINDOWS
+#if !defined TORRENT_WINDOWS && !TORRENT_XSDK
 // make sure the _FILE_OFFSET_BITS define worked
 // on this platform. It's supposed to make file
 // related functions support 64-bit offsets.
@@ -110,11 +110,10 @@ namespace aux {
 						// move stuff out of the part file
 						file_pointer const f = open_file(i, open_mode::write, file_offset, ec);
 						if (ec) return;
-						int const r = static_cast<int>(std::fwrite(buf.data(), 1
-							, static_cast<std::size_t>(buf.size()), f.file()));
+						int const r = static_cast<int>(fp_write(f, buf.data(), static_cast<std::size_t>(buf.size())));
 						if (r != buf.size())
 						{
-							if (std::ferror(f.file())) ec.ec.assign(errno, generic_category());
+							if (fp_error(f)) ec.ec.assign(errno, generic_category());
 							else ec.ec.assign(errors::file_too_short, libtorrent_category());
 							return;
 						}
@@ -206,11 +205,10 @@ namespace aux {
 			ec.operation = operation_t::file_read;
 
 			int ret = 0;
-			int const r = static_cast<int>(std::fread(buf.data(), 1
-				, static_cast<std::size_t>(buf.size()), f.file()));
+			int const r = static_cast<int>(fp_read(f, buf.data(), static_cast<std::size_t>(buf.size())));
 			if (r == 0)
 			{
-				if (std::ferror(f.file())) ec.ec.assign(errno, generic_category());
+				if (fp_error(f)) ec.ec.assign(errno, generic_category());
 				else ec.ec.assign(errors::file_too_short, libtorrent_category());
 			}
 			ret += r;
@@ -269,11 +267,10 @@ namespace aux {
 			ec.operation = operation_t::file_write;
 
 			int ret = 0;
-			auto const r = static_cast<int>(std::fwrite(buf.data(), 1
-				, static_cast<std::size_t>(buf.size()), f.file()));
+			auto const r = static_cast<int>(fp_write(f, buf.data(), static_cast<std::size_t>(buf.size())));
 			if (r != buf.size())
 			{
-				if (std::ferror(f.file())) ec.ec.assign(errno, generic_category());
+				if (fp_error(f)) ec.ec.assign(errno, generic_category());
 				else ec.ec.assign(errors::file_too_short, libtorrent_category());
 			}
 			ret += r;
@@ -451,10 +448,16 @@ namespace aux {
 
 #ifdef TORRENT_WINDOWS
 		FILE* f = ::_wfopen(convert_to_native_path_string(fn).c_str(), mode_str);
+#elif TORRENT_XSDK
+		file_pointer f = fp_open(fn.c_str(), mode_str);
 #else
 		FILE* f = std::fopen(fn.c_str(), mode_str);
 #endif
+#if TORRENT_XSDK
+		if (!f.is_open())
+#else
 		if (f == nullptr)
+#endif
 		{
 			ec.ec.assign(errno, generic_category());
 
@@ -489,10 +492,16 @@ namespace aux {
 				// the file and truncates it
 #ifdef TORRENT_WINDOWS
 				f = ::_wfopen(convert_to_native_path_string(fn).c_str(), L"wb+");
+#elif TORRENT_XSDK
+				f = fp_open(fn.c_str(), "wb+");
 #else
 				f = std::fopen(fn.c_str(), "wb+");
 #endif
+#if TORRENT_XSDK
+				if (!f.is_open())
+#else
 				if (f == nullptr)
+#endif
 				{
 					ec.ec.assign(errno, generic_category());
 					ec.file(idx);
@@ -510,7 +519,11 @@ namespace aux {
 
 		if (offset != 0)
 		{
+#if TORRENT_XSDK
+			if (fp_seek(f, offset) != 0)
+#else
 			if (portable_fseeko(f, offset, SEEK_SET) != 0)
+#endif
 			{
 				ec.ec.assign(errno, generic_category());
 				ec.file(idx);
@@ -519,7 +532,11 @@ namespace aux {
 			}
 		}
 
+#if TORRENT_XSDK
+		return f;
+#else
 		return file_pointer{f};
+#endif
 	}
 
 	bool posix_storage::use_partfile(file_index_t const index) const

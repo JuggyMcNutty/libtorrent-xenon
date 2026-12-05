@@ -103,7 +103,7 @@ namespace aux {
 
 		// parse header
 		std::vector<char> header(static_cast<std::size_t>(m_header_size));
-		auto const n = std::fread(header.data(), 1, header.size(), f.file());
+		auto const n = fp_read(f, header.data(), header.size());
 		if (std::size_t(n) != header.size())
 		{
 			ec.assign(errno, generic_category());
@@ -190,12 +190,12 @@ namespace aux {
 		slot_index_t const slot = (i == m_piece_map.end())
 			? allocate_slot(piece) : i->second;
 
-		if (portable_fseeko(f.file(), slot_offset(slot) + offset, SEEK_SET) != 0)
+		if (fp_seek(f, slot_offset(slot) + offset) != 0)
 		{
 			ec.assign(errno, generic_category());
 			return -1;
 		}
-		auto const written = std::fwrite(buf.data(), 1, std::size_t(buf.size()), f.file());
+		auto const written = fp_write(f, buf.data(), std::size_t(buf.size()));
 		if (written != std::size_t(buf.size()))
 		{
 			ec.assign(errno, generic_category());
@@ -223,15 +223,15 @@ namespace aux {
 		auto f = open_file(open_mode::read_only, ec);
 		if (ec) return -1;
 
-		if (portable_fseeko(f.file(), slot_offset(slot) + offset, SEEK_SET) != 0)
+		if (fp_seek(f, slot_offset(slot) + offset) != 0)
 		{
 			ec.assign(errno, generic_category());
 			return -1;
 		}
-		auto const read = std::fread(buf.data(), 1, std::size_t(buf.size()), f.file());
+		auto const read = fp_read(f, buf.data(), std::size_t(buf.size()));
 		if (read != std::size_t(buf.size()))
 		{
-			if (std::ferror(f.file())) ec.assign(errno, generic_category());
+			if (fp_error(f)) ec.assign(errno, generic_category());
 			else ec.assign(errors::file_too_short, libtorrent_category());
 			return -1;
 		}
@@ -278,15 +278,15 @@ namespace aux {
 
 		std::vector<char> buffer(static_cast<std::size_t>(len));
 		std::int64_t const slot_offset = std::int64_t(m_header_size) + std::int64_t(static_cast<int>(slot)) * m_piece_size;
-		if (portable_fseeko(f.file(), slot_offset + offset, SEEK_SET) != 0)
+		if (fp_seek(f, slot_offset + offset) != 0)
 		{
 			ec.assign(errno, generic_category());
 			return -1;
 		}
-		auto const ret = std::fread(buffer.data(), 1, buffer.size(), f.file());
+		auto const ret = fp_read(f, buffer.data(), buffer.size());
 		if (ret != buffer.size())
 		{
-			if (std::ferror(f.file())) ec.assign(errno, generic_category());
+			if (fp_error(f)) ec.assign(errno, generic_category());
 			else ec.assign(errors::file_too_short, libtorrent_category());
 			return -1;
 		}
@@ -301,12 +301,15 @@ namespace aux {
 		wchar_t const* mode_str[] = {L"rb", L"rb+"};
 		file_pointer ret(::_wfopen(convert_to_native_path_string(fn).c_str()
 			, mode_str[static_cast<std::uint8_t>(mode)]));
+#elif TORRENT_XSDK
+		char const* mode_str[] = {"rb", "rb+"};
+		file_pointer ret = fp_open(fn.c_str(), mode_str[static_cast<std::uint8_t>(mode)]);
 #else
 		char const* mode_str[] = {"rb", "rb+"};
 		file_pointer ret(::fopen(fn.c_str()
 			, mode_str[static_cast<std::uint8_t>(mode)]));
 #endif
-		if (ret.file() == nullptr)
+		if (!ret.is_open())
 			ec.assign(errno, generic_category());
 
 		if (mode == open_mode::read_write
@@ -321,10 +324,12 @@ namespace aux {
 
 #ifdef TORRENT_WINDOWS
 			ret = file_pointer(::_wfopen(convert_to_native_path_string(fn).c_str(), L"wb+"));
+#elif TORRENT_XSDK
+			ret = fp_open(fn.c_str(), "wb+");
 #else
 			ret = file_pointer(::fopen(fn.c_str(), "wb+"));
 #endif
-			if (ret.file() == nullptr)
+			if (!ret.is_open())
 				ec.assign(errno, generic_category());
 		}
 		if (ec) return {};
@@ -399,15 +404,15 @@ namespace aux {
 
 				if (!buf) buf.reset(new char[std::size_t(m_piece_size)]);
 
-				if (portable_fseeko(file.file(), slot_offset(slot) + piece_offset, SEEK_SET) != 0)
+				if (fp_seek(file, slot_offset(slot) + piece_offset) != 0)
 				{
 					ec.assign(errno, generic_category());
 					return;
 				}
-				auto bytes_read = std::fread(buf.get(), 1, std::size_t(block_to_copy), file.file());
+				auto bytes_read = fp_read(file, buf.get(), std::size_t(block_to_copy));
 				if (int(bytes_read) != block_to_copy)
 				{
-					if (std::ferror(file.file())) ec.assign(errno, generic_category());
+					if (fp_error(file)) ec.assign(errno, generic_category());
 					else ec.assign(errors::file_too_short, libtorrent_category());
 				}
 
@@ -465,7 +470,7 @@ namespace aux {
 		}
 		std::memset(ptr, 0, std::size_t(m_header_size - (ptr - header.data())));
 
-		auto const written = std::fwrite(header.data(), 1, header.size(), f.file());
+		auto const written = fp_write(f, header.data(), header.size());
 		if (written != header.size())
 		{
 			ec.assign(errno, generic_category());

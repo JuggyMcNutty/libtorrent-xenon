@@ -269,7 +269,13 @@ namespace aux {
 		return {};
 #else
 		struct ::stat s{};
+#if TORRENT_XSDK
+		// No symlinks or execute bits on the console's file systems.
+		TORRENT_UNUSED(s);
+		return {};
+#else
 		if (::lstat(path.c_str(), &s) < 0) return {};
+#endif
 		file_flags_t file_attr = {};
 		if (s.st_mode & S_IXUSR)
 			file_attr |= file_storage::flag_executable;

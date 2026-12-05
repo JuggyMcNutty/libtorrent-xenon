@@ -141,7 +141,7 @@ enum : int {
 #include <sys/ioctl.h>
 #endif
 
-#if TORRENT_USE_IFADDRS || TORRENT_USE_IFCONF || TORRENT_USE_NETLINK || TORRENT_USE_SYSCTL
+#if (TORRENT_USE_IFADDRS || TORRENT_USE_IFCONF || TORRENT_USE_NETLINK || TORRENT_USE_SYSCTL) && !TORRENT_XSDK
 #ifdef TORRENT_BEOS
 // TODO: in C++17, use __has_include for this. Other operating systems are
 // likely to require this as well
@@ -234,9 +234,15 @@ namespace {
 #ifdef IFF_RUNNING
 			| ((f & IFF_RUNNING) ? if_flags::running : interface_flags{})
 #endif
+#ifdef IFF_NOARP
 			| ((f & IFF_NOARP) ? if_flags::noarp : interface_flags{})
+#endif
+#ifdef IFF_PROMISC
 			| ((f & IFF_PROMISC) ? if_flags::promisc : interface_flags{})
+#endif
+#ifdef IFF_ALLMULTI
 			| ((f & IFF_ALLMULTI) ? if_flags::allmulti : interface_flags{})
+#endif
 #ifdef IFF_MASTER
 			| ((f & IFF_MASTER) ? if_flags::master : interface_flags{})
 #endif
@@ -1072,6 +1078,24 @@ int _System __libsocket_sysctl(int* mib, u_int namelen, void *oldp, size_t *oldl
 			ret.push_back(r);
 		}
 
+#elif TORRENT_XSDK
+		// The console has no routing table to read: its one interface, eth0,
+		// gets everything through the DHCP gateway, so report a default route
+		// on it (as the simulator does), which marks it as reaching the
+		// internet. XAM doesn't give the netmask or the gateway's address.
+		std::vector<ip_interface> const ifs = enum_net_interfaces(ios, ec);
+		if (ec) return ret;
+		for (auto const& i : ifs)
+		{
+			if (!i.interface_address.is_v4()) continue;
+			ip_route r;
+			r.destination = address_v4();
+			r.netmask = address_v4();
+			r.source_hint = i.interface_address;
+			std::strncpy(r.name, i.name, sizeof(r.name) - 1);
+			r.mtu = 1500;
+			ret.push_back(r);
+		}
 #elif TORRENT_USE_SYSCTL
 /*
 		struct rt_msg

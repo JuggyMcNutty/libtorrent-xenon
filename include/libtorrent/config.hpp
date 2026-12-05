@@ -395,6 +395,30 @@ POSSIBILITY OF SUCH DAMAGE.
 #define TORRENT_HAS_SYMLINK 1
 #define TORRENT_USE_GETRANDOM 1
 
+// ==== Xbox 360 (xsdk) ===
+// newlib on XAM's sockets and the kernel's files: IPv4 only, no mmap of files, no
+// signals, no sysctl or routing table, 32-bit off_t (64-bit file offsets come from
+// the title's xqb_file64_* calls, see aux_/file_pointer.hpp).
+#elif defined __XSDK__
+#define TORRENT_XSDK 1
+#define TORRENT_HAS_FALLOCATE 0
+#define TORRENT_USE_IFADDRS 1
+#define TORRENT_USE_IFCONF 0
+#define TORRENT_USE_SYSCTL 0
+#define TORRENT_USE_NETLINK 0
+#define TORRENT_HAVE_MMAP 0
+#define TORRENT_USE_RLIMIT 0
+#define TORRENT_USE_DEV_RANDOM 0
+#define TORRENT_USE_GETENTROPY 1
+#define TORRENT_USE_EXECINFO 0
+#define TORRENT_HAS_SALEN 0
+#define TORRENT_HAS_SYMLINK 0
+#define TORRENT_HAS_FSEEKO 0
+#define TORRENT_HAS_FTELLO 0
+#define TORRENT_HAS_LINKAT 0
+#define TORRENT_HAS_FADVISE 0
+#define TORRENT_USE_I2P 0
+
 // ==== eCS(OS/2) ===
 #elif defined __OS2__
 #define TORRENT_OS2
@@ -499,6 +523,14 @@ POSSIBILITY OF SUCH DAMAGE.
 
 #ifndef TORRENT_USE_DEV_RANDOM
 #define TORRENT_USE_DEV_RANDOM 1
+#endif
+
+#ifndef TORRENT_USE_GETENTROPY
+#define TORRENT_USE_GETENTROPY 0
+#endif
+
+#ifndef TORRENT_XSDK
+#define TORRENT_XSDK 0
 #endif
 
 #ifndef TORRENT_HAVE_MMAP

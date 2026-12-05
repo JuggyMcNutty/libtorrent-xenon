@@ -67,6 +67,9 @@ POSSIBILITY OF SUCH DAMAGE.
 #endif
 
 #include "libtorrent/file.hpp"
+#if TORRENT_XSDK
+#include "libtorrent/aux_/xsdk_file64.h"
+#endif
 #include "libtorrent/aux_/path.hpp" // for convert_to_native_path_string
 #include "libtorrent/string_util.hpp"
 #include <cstring>
@@ -199,7 +202,11 @@ namespace aux {
 	{
 		int ret = 0;
 		do {
+#if TORRENT_XSDK
+			auto const r = ::xsdk64_pread(handle, buf.data(), std::size_t(buf.size()), file_offset);
+#else
 			auto const r = ::pread(handle, buf.data(), std::size_t(buf.size()), file_offset);
+#endif
 			if (r == 0)
 			{
 				ec.assign(errors::file_too_short, libtorrent_category());
@@ -224,7 +231,11 @@ namespace aux {
 	{
 		int ret = 0;
 		do {
+#if TORRENT_XSDK
+			auto const r = ::xsdk64_pwrite(handle, buf.data(), std::size_t(buf.size()), file_offset);
+#else
 			auto const r = ::pwrite(handle, buf.data(), std::size_t(buf.size()), file_offset);
+#endif
 			if (r == 0)
 			{
 				ec = boost::asio::error::eof;
@@ -535,8 +546,12 @@ file_handle::file_handle(string_view name, std::int64_t const size
 		}
 #endif
 
+#if TORRENT_XSDK
+		if (::xsdk64_ftruncate(m_fd, size) < 0)
+#else
 		static_assert(sizeof(off_t) >= sizeof(size), "There seems to be a large-file issue in truncate()");
 		if (ftruncate(m_fd, static_cast<off_t>(size)) < 0)
+#endif
 		{
 			int const err = errno;
 			::close(m_fd);
@@ -680,10 +695,17 @@ std::int64_t file_handle::get_size() const
 		throw_ex<storage_error>(error_code(GetLastError(), system_category()), operation_t::file_stat);
 	return file_size.QuadPart;
 #else
+#if TORRENT_XSDK
+	std::int64_t const size = ::xsdk64_fsize(fd());
+	if (size < 0)
+		throw_ex<storage_error>(error_code(errno, system_category()), operation_t::file_stat);
+	return size;
+#else
 	struct ::stat fs;
 	if (::fstat(fd(), &fs) != 0)
 		throw_ex<storage_error>(error_code(errno, system_category()), operation_t::file_stat);
 	return fs.st_size;
+#endif
 #endif
 }
 

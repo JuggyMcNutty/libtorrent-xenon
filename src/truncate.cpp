@@ -31,6 +31,9 @@ POSSIBILITY OF SUCH DAMAGE.
 */
 
 #include "libtorrent/truncate.hpp"
+#if TORRENT_XSDK
+#include "libtorrent/aux_/xsdk_file64.h"
+#endif
 #include "libtorrent/file_storage.hpp"
 #include "libtorrent/aux_/path.hpp"
 #include "libtorrent/operations.hpp"
@@ -148,8 +151,13 @@ void truncate_files(file_storage const& fs, std::string const& save_path, storag
 			continue;
 		}
 
+#if TORRENT_XSDK
+		std::int64_t const current_size = ::xsdk64_fsize(fd);
+		if (current_size < 0)
+#else
 		struct ::stat st;
 		if (::fstat(fd, &st) != 0)
+#endif
 		{
 			ec.ec.assign(errno, system_category());
 			ec.file(i);
@@ -158,13 +166,21 @@ void truncate_files(file_storage const& fs, std::string const& save_path, storag
 			return;
 		}
 
+#if TORRENT_XSDK
+		if (current_size < fs.file_size(i))
+#else
 		if (st.st_size < fs.file_size(i))
+#endif
 		{
 			::close(fd);
 			continue;
 		}
 
+#if TORRENT_XSDK
+		if (::xsdk64_ftruncate(fd, fs.file_size(i)) < 0)
+#else
 		if (::ftruncate(fd, static_cast<off_t>(fs.file_size(i))) < 0)
+#endif
 		{
 			ec.ec.assign(errno, system_category());
 			ec.file(i);

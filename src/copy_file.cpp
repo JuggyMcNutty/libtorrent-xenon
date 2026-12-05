@@ -51,6 +51,12 @@ POSSIBILITY OF SUCH DAMAGE.
 #endif
 
 #include "libtorrent/aux_/file_descriptor.hpp"
+#if TORRENT_XSDK
+#include "libtorrent/aux_/xsdk_file64.h"
+#include <fcntl.h>
+#include <vector>
+#include <algorithm>
+#endif
 
 #include <unistd.h>
 #include <sys/stat.h>
@@ -255,6 +261,64 @@ void copy_file(std::string const& inf, std::string const& newf, storage_error& s
 		// The source file may have grown during the copy operation, in which
 		// case data.second may exceed the initial size
 		if (data.second >= in_size) return;
+	}
+}
+
+#elif TORRENT_XSDK
+// Xbox 360: the kernel's 64-bit offsets (newlib's off_t is 32 bits there).
+// FATX and FAT32 have no sparse files, so every byte is copied.
+
+void copy_file(std::string const& inf, std::string const& newf, storage_error& se)
+{
+	se.ec.clear();
+	aux::file_descriptor const infd = ::open(inf.c_str(), O_RDONLY);
+	if (infd.fd() < 0)
+	{
+		se.operation = operation_t::file_stat;
+		se.ec.assign(errno, system_category());
+		return;
+	}
+	std::int64_t const size = ::xsdk64_fsize(infd.fd());
+	if (size < 0)
+	{
+		se.operation = operation_t::file_stat;
+		se.ec.assign(errno, system_category());
+		return;
+	}
+	aux::file_descriptor const outfd = ::open(newf.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0666);
+	if (outfd.fd() < 0)
+	{
+		se.operation = operation_t::file_open;
+		se.ec.assign(errno, system_category());
+		return;
+	}
+	std::vector<char> buffer(256 * 1024);
+	std::int64_t offset = 0;
+	while (offset < size)
+	{
+		std::size_t const want = std::size_t(std::min<std::int64_t>(std::int64_t(buffer.size()), size - offset));
+		auto const r = ::xsdk64_pread(infd.fd(), buffer.data(), want, offset);
+		if (r <= 0)
+		{
+			se.operation = operation_t::file_read;
+			if (r < 0) se.ec.assign(errno, system_category());
+			else se.ec.assign(errors::file_too_short, libtorrent_category());
+			return;
+		}
+		std::size_t done = 0;
+		while (done < std::size_t(r))
+		{
+			auto const w = ::xsdk64_pwrite(outfd.fd(), buffer.data() + done, std::size_t(r) - done
+				, offset + std::int64_t(done));
+			if (w <= 0)
+			{
+				se.operation = operation_t::file_write;
+				se.ec.assign(w < 0 ? errno : EIO, system_category());
+				return;
+			}
+			done += std::size_t(w);
+		}
+		offset += r;
 	}
 }
 

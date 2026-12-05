@@ -711,6 +711,37 @@ namespace {
 		, error_code& ec, int const max_buffer_size = 80000000)
 	{
 		ec.clear();
+#if TORRENT_XSDK
+		// newlib's FILE on the console has 32-bit offsets; .torrent files are
+		// small, but read them the same way as the storage does.
+		aux::file_pointer f = aux::fp_open(filename.c_str(), "rb");
+		if (!f.is_open())
+		{
+			ec.assign(errno, generic_category());
+			return -1;
+		}
+		std::int64_t const s = ::xsdk64_fsize(f.fd());
+		if (s < 0)
+		{
+			ec.assign(errno, generic_category());
+			return -1;
+		}
+		if (s > max_buffer_size)
+		{
+			ec = errors::metadata_too_large;
+			return -1;
+		}
+		v.resize(std::size_t(s));
+		if (s == 0) return 0;
+		std::size_t const read = aux::fp_read(f, v.data(), v.size());
+		if (aux::fp_error(f))
+		{
+			ec.assign(errno, generic_category());
+			return -1;
+		}
+		v.resize(read);
+		return 0;
+#else
 #ifdef TORRENT_WINDOWS
 		aux::file_pointer f(::_wfopen(convert_to_native_path_string(filename).c_str(), L"rb"));
 #else
@@ -757,6 +788,7 @@ namespace {
 			return -1;
 		}
 		return 0;
+#endif // TORRENT_XSDK
 	}
 
 } // anonymous namespace
