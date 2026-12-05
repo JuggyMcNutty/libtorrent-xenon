@@ -301,7 +301,7 @@ namespace aux {
 		wchar_t const* mode_str[] = {L"rb", L"rb+"};
 		file_pointer ret(::_wfopen(convert_to_native_path_string(fn).c_str()
 			, mode_str[static_cast<std::uint8_t>(mode)]));
-#elif TORRENT_XSDK
+#elif TORRENT_FD_FILE_POINTER
 		char const* mode_str[] = {"rb", "rb+"};
 		file_pointer ret = fp_open(fn.c_str(), mode_str[static_cast<std::uint8_t>(mode)]);
 #else
@@ -324,7 +324,7 @@ namespace aux {
 
 #ifdef TORRENT_WINDOWS
 			ret = file_pointer(::_wfopen(convert_to_native_path_string(fn).c_str(), L"wb+"));
-#elif TORRENT_XSDK
+#elif TORRENT_FD_FILE_POINTER
 			ret = fp_open(fn.c_str(), "wb+");
 #else
 			ret = file_pointer(::fopen(fn.c_str(), "wb+"));

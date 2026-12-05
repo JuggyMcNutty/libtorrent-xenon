@@ -39,35 +39,47 @@ POSSIBILITY OF SUCH DAMAGE.
 
 #include "libtorrent/config.hpp"
 
-#if TORRENT_XSDK
+#if TORRENT_FD_FILE_POINTER
 #include <cerrno>
 #include <cstring>
+#include <memory>
+#include <string>
 #include <fcntl.h>
 #include <unistd.h>
+#if TORRENT_XSDK
 #include "libtorrent/aux_/xsdk_file64.h"
+#endif
 #endif
 
 namespace libtorrent {
 namespace aux {
 
-#if TORRENT_XSDK
-// On the console, newlib's FILE has 32-bit offsets, so a file_pointer is a
-// descriptor and a 64-bit position, read and written through the kernel's
-// 64-bit calls (aux_/xsdk_file64.h). The fp_* helpers below hide the
-// difference from posix_storage and posix_part_file.
+#if TORRENT_FD_FILE_POINTER
+// A file_pointer is a descriptor and a 64-bit position, read and written with
+// positioned calls: on the console the kernel's 64-bit ones (newlib's FILE and
+// off_t are 32 bits there, aux_/xsdk_file64.h), elsewhere pread/pwrite. The
+// fp_* helpers below hide the difference from posix_storage and
+// posix_part_file. A descriptor from the open-file cache (fp_open_cached) is
+// shared: the cache, and every file_pointer using it, hold a reference, and it
+// is closed when the last one lets go.
 struct file_pointer
 {
 	file_pointer() = default;
 	file_pointer(int fd, std::int64_t pos) : m_fd(fd), m_pos(pos) {}
-	~file_pointer() { if (m_fd >= 0) ::close(m_fd); }
+	file_pointer(std::shared_ptr<int> shared, std::int64_t pos)
+		: m_fd(*shared), m_pos(pos), m_shared(std::move(shared)) {}
+	~file_pointer() { if (m_fd >= 0 && !m_shared) ::close(m_fd); }
 	file_pointer(file_pointer const&) = delete;
-	file_pointer(file_pointer&& f) : m_fd(f.m_fd), m_pos(f.m_pos), m_error(f.m_error) { f.m_fd = -1; }
+	file_pointer(file_pointer&& f)
+		: m_fd(f.m_fd), m_pos(f.m_pos), m_error(f.m_error), m_shared(std::move(f.m_shared))
+	{ f.m_fd = -1; }
 	file_pointer& operator=(file_pointer const&) = delete;
 	file_pointer& operator=(file_pointer&& f)
 	{
 		std::swap(m_fd, f.m_fd);
 		std::swap(m_pos, f.m_pos);
 		std::swap(m_error, f.m_error);
+		std::swap(m_shared, f.m_shared);
 		return *this;
 	}
 	bool is_open() const { return m_fd >= 0; }
@@ -75,7 +87,40 @@ struct file_pointer
 	int m_fd = -1;
 	std::int64_t m_pos = 0;
 	bool m_error = false;
+	std::shared_ptr<int> m_shared;
 };
+
+// The open-file cache (src/fd_file_cache.cpp): up to a few descriptors kept
+// open across reads and writes, least recently used closed first. mode is
+// fopen's, as libtorrent uses them: "rb", "rb+", "wb+" (create). A file cached
+// for reading is reopened for writing when asked. Returns a closed
+// file_pointer, with errno set, on failure.
+TORRENT_EXTRA_EXPORT file_pointer fp_open_cached(std::string const& path, char const* mode);
+// Closes (drops the cache's reference to) the cached descriptors of path, and
+// of everything under it if it's a folder. Needed before a file is renamed,
+// moved or deleted: the console can't do that to an open file.
+TORRENT_EXTRA_EXPORT void fp_close_cached(std::string const& path);
+// How many files the cache keeps open (default 8). The console has 32
+// descriptors for the whole title.
+TORRENT_EXTRA_EXPORT void fp_cache_capacity(int n);
+
+inline std::int64_t fp_pread(int fd, void* buf, std::size_t n, std::int64_t off)
+{
+#if TORRENT_XSDK
+	return ::xsdk64_pread(fd, buf, n, off);
+#else
+	return ::pread(fd, buf, n, static_cast<off_t>(off));
+#endif
+}
+
+inline std::int64_t fp_pwrite(int fd, void const* buf, std::size_t n, std::int64_t off)
+{
+#if TORRENT_XSDK
+	return ::xsdk64_pwrite(fd, buf, n, off);
+#else
+	return ::pwrite(fd, buf, n, static_cast<off_t>(off));
+#endif
+}
 
 // fopen's modes, as libtorrent uses them: "rb", "rb+" and "wb+".
 inline file_pointer fp_open(char const* path, char const* mode)
@@ -102,7 +147,7 @@ inline std::size_t fp_read(file_pointer const& cf, void* buf, std::size_t const 
 	std::size_t done = 0;
 	while (done < n)
 	{
-		auto const r = ::xsdk64_pread(f.m_fd, static_cast<char*>(buf) + done, n - done, f.m_pos);
+		auto const r = fp_pread(f.m_fd, static_cast<char*>(buf) + done, n - done, f.m_pos);
 		if (r < 0) { f.m_error = true; break; }
 		if (r == 0) break;
 		done += std::size_t(r);
@@ -117,7 +162,7 @@ inline std::size_t fp_write(file_pointer const& cf, void const* buf, std::size_t
 	std::size_t done = 0;
 	while (done < n)
 	{
-		auto const r = ::xsdk64_pwrite(f.m_fd, static_cast<char const*>(buf) + done, n - done, f.m_pos);
+		auto const r = fp_pwrite(f.m_fd, static_cast<char const*>(buf) + done, n - done, f.m_pos);
 		if (r <= 0) { f.m_error = true; break; }
 		done += std::size_t(r);
 		f.m_pos += r;
@@ -168,7 +213,7 @@ inline std::size_t fp_write(file_pointer const& f, void const* buf, std::size_t 
 { return std::fwrite(buf, 1, n, f.file()); }
 inline bool fp_error(file_pointer const& f) { return std::ferror(f.file()) != 0; }
 
-#endif // TORRENT_XSDK
+#endif // TORRENT_FD_FILE_POINTER
 
 }
 }

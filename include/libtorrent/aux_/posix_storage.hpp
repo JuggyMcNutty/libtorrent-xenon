@@ -92,6 +92,11 @@ namespace aux {
 			, storage_error& ec);
 
 		void need_partfile();
+#if TORRENT_FD_FILE_POINTER
+		// Lets go of this torrent's files in the open-file cache (before a
+		// move, rename or delete: the console can't do those to an open file).
+		void close_cached_files();
+#endif
 		bool use_partfile(file_index_t index) const;
 		void use_partfile(file_index_t index, bool b);
 

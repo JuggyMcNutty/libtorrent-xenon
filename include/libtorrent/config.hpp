@@ -533,6 +533,14 @@ POSSIBILITY OF SUCH DAMAGE.
 #define TORRENT_XSDK 0
 #endif
 
+// posix_storage on descriptors kept open in a small cache (aux_/file_pointer.hpp),
+// with 64-bit pread/pwrite, instead of a FILE opened around every block. The
+// console needs it (opening a big file and seeking far into it costs tens of
+// milliseconds on FATX); other platforms can turn it on to test it.
+#ifndef TORRENT_FD_FILE_POINTER
+#define TORRENT_FD_FILE_POINTER TORRENT_XSDK
+#endif
+
 #ifndef TORRENT_HAVE_MMAP
 #define TORRENT_HAVE_MMAP 0
 #endif

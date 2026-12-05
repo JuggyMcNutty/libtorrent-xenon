@@ -42,6 +42,7 @@ POSSIBILITY OF SUCH DAMAGE.
 #include "libtorrent/aux_/path.hpp"
 #include "libtorrent/aux_/numeric_cast.hpp"
 #include "libtorrent/aux_/posix_storage.hpp"
+#include "libtorrent/aux_/file_pointer.hpp"
 #include "libtorrent/stat_cache.hpp"
 #include "libtorrent/file_storage.hpp"
 #include "libtorrent/hasher.hpp"
@@ -73,6 +74,9 @@ namespace {
 		void settings_updated() override
 		{
 			m_buffer_pool.set_settings(m_settings);
+#if TORRENT_FD_FILE_POINTER
+			aux::fp_cache_capacity(m_settings.get_int(settings_pack::file_pool_size));
+#endif
 		}
 
 		storage_holder new_torrent(storage_params const& params

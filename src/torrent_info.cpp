@@ -743,22 +743,22 @@ namespace {
 		return 0;
 #else
 #ifdef TORRENT_WINDOWS
-		aux::file_pointer f(::_wfopen(convert_to_native_path_string(filename).c_str(), L"rb"));
+		std::unique_ptr<FILE, int(*)(FILE*)> f(::_wfopen(convert_to_native_path_string(filename).c_str(), L"rb"), &std::fclose);
 #else
-		aux::file_pointer f(std::fopen(filename.c_str(), "rb"));
+		std::unique_ptr<FILE, int(*)(FILE*)> f(std::fopen(filename.c_str(), "rb"), &std::fclose);
 #endif
-		if (f.file() == nullptr)
+		if (f.get() == nullptr)
 		{
 			ec.assign(errno, generic_category());
 			return -1;
 		}
 
-		if (std::fseek(f.file(), 0, SEEK_END) < 0)
+		if (std::fseek(f.get(), 0, SEEK_END) < 0)
 		{
 			ec.assign(errno, generic_category());
 			return -1;
 		}
-		std::int64_t const s = std::ftell(f.file());
+		std::int64_t const s = std::ftell(f.get());
 		if (s < 0)
 		{
 			ec.assign(errno, generic_category());
@@ -769,17 +769,17 @@ namespace {
 			ec = errors::metadata_too_large;
 			return -1;
 		}
-		if (std::fseek(f.file(), 0, SEEK_SET) < 0)
+		if (std::fseek(f.get(), 0, SEEK_SET) < 0)
 		{
 			ec.assign(errno, generic_category());
 			return -1;
 		}
 		v.resize(std::size_t(s));
 		if (s == 0) return 0;
-		std::size_t const read = std::fread(v.data(), 1, v.size(), f.file());
+		std::size_t const read = std::fread(v.data(), 1, v.size(), f.get());
 		if (read != std::size_t(s))
 		{
-			if (std::feof(f.file()))
+			if (std::feof(f.get()))
 			{
 				v.resize(read);
 				return 0;

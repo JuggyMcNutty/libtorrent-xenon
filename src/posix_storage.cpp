@@ -71,6 +71,9 @@ namespace aux {
 
 	posix_storage::~posix_storage()
 	{
+#if TORRENT_FD_FILE_POINTER
+		close_cached_files();
+#endif
 		error_code ec;
 		if (m_part_file) m_part_file->flush_metadata(ec);
 	}
@@ -298,6 +301,9 @@ namespace aux {
 
 	void posix_storage::release_files()
 	{
+#if TORRENT_FD_FILE_POINTER
+		close_cached_files();
+#endif
 		m_stat_cache.clear();
 		if (m_part_file)
 		{
@@ -312,6 +318,9 @@ namespace aux {
 		// release the underlying part file. Otherwise we may not be able to
 		// delete it
 		if (m_part_file) m_part_file.reset();
+#if TORRENT_FD_FILE_POINTER
+		close_cached_files();
+#endif
 		aux::delete_files(files(), m_save_path, m_part_file_name, options, error);
 	}
 
@@ -324,6 +333,10 @@ namespace aux {
 			if (!m_part_file) return;
 			m_part_file->move_partfile(new_save_path, e);
 		};
+#if TORRENT_FD_FILE_POINTER
+		// the console can't move or rename an open file
+		close_cached_files();
+#endif
 		std::tie(ret, m_save_path) = aux::move_storage(files(), m_save_path, sp
 			, std::move(move_partfile), flags, ec);
 
@@ -337,6 +350,9 @@ namespace aux {
 	{
 		if (index < file_index_t(0) || index >= files().end_file()) return;
 		std::string const old_name = files().file_path(index, m_save_path);
+#if TORRENT_FD_FILE_POINTER
+		fp_close_cached(old_name);
+#endif
 
 		if (exists(old_name, ec.ec))
 		{
@@ -448,12 +464,12 @@ namespace aux {
 
 #ifdef TORRENT_WINDOWS
 		FILE* f = ::_wfopen(convert_to_native_path_string(fn).c_str(), mode_str);
-#elif TORRENT_XSDK
-		file_pointer f = fp_open(fn.c_str(), mode_str);
+#elif TORRENT_FD_FILE_POINTER
+		file_pointer f = fp_open_cached(fn, mode_str);
 #else
 		FILE* f = std::fopen(fn.c_str(), mode_str);
 #endif
-#if TORRENT_XSDK
+#if TORRENT_FD_FILE_POINTER
 		if (!f.is_open())
 #else
 		if (f == nullptr)
@@ -492,12 +508,12 @@ namespace aux {
 				// the file and truncates it
 #ifdef TORRENT_WINDOWS
 				f = ::_wfopen(convert_to_native_path_string(fn).c_str(), L"wb+");
-#elif TORRENT_XSDK
-				f = fp_open(fn.c_str(), "wb+");
+#elif TORRENT_FD_FILE_POINTER
+				f = fp_open_cached(fn, "wb+");
 #else
 				f = std::fopen(fn.c_str(), "wb+");
 #endif
-#if TORRENT_XSDK
+#if TORRENT_FD_FILE_POINTER
 				if (!f.is_open())
 #else
 				if (f == nullptr)
@@ -519,7 +535,7 @@ namespace aux {
 
 		if (offset != 0)
 		{
-#if TORRENT_XSDK
+#if TORRENT_FD_FILE_POINTER
 			if (fp_seek(f, offset) != 0)
 #else
 			if (portable_fseeko(f, offset, SEEK_SET) != 0)
@@ -532,12 +548,21 @@ namespace aux {
 			}
 		}
 
-#if TORRENT_XSDK
+#if TORRENT_FD_FILE_POINTER
 		return f;
 #else
 		return file_pointer{f};
 #endif
 	}
+
+#if TORRENT_FD_FILE_POINTER
+	void posix_storage::close_cached_files()
+	{
+		file_storage const& fs = files();
+		for (file_index_t i : fs.file_range())
+			if (!fs.pad_file_at(i)) fp_close_cached(fs.file_path(i, m_save_path));
+	}
+#endif
 
 	bool posix_storage::use_partfile(file_index_t const index) const
 	{
