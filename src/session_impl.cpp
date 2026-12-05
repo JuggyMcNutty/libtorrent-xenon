@@ -665,6 +665,15 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 #endif
 		ec.clear();
 #endif // __linux__
+#if TORRENT_XSDK
+		// The console has no system store: the title ships Mozilla's roots
+		// beside its .xex.
+		m_ssl_ctx.load_verify_file("game:/cacert.pem", ec);
+#ifndef TORRENT_DISABLE_LOGGING
+		if (ec) session_log("SSL load_verify_file failed: %s", ec.message().c_str());
+#endif
+		ec.clear();
+#endif // TORRENT_XSDK
 #endif // TORRENT_USE_SSL
 #ifdef TORRENT_SSL_PEERS
 		m_peer_ssl_ctx.set_verify_mode(ssl::context::verify_none, ec);
