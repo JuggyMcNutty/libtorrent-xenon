@@ -694,10 +694,13 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 
 #if TORRENT_USE_SSL
 		error_code ec;
+#if !(defined TORRENT_USE_OPENSSL && defined __APPLE__ && TARGET_OS_OSX)
+		// on macOS, trust comes from the system trust settings instead
 		m_ssl_ctx.set_default_verify_paths(ec);
 #ifndef TORRENT_DISABLE_LOGGING
 		if (ec) session_log("SSL set_default verify_paths failed: %s", ec.message().c_str());
 		ec.clear();
+#endif
 #endif
 #if defined TORRENT_WINDOWS && defined TORRENT_USE_OPENSSL && !defined TORRENT_WINRT
 		// TODO: come up with some abstraction to do this for gnutls as well
@@ -728,22 +731,14 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 		SSL_CTX_set_cert_store(ssl_ctx, store);
 #endif
 #ifdef __APPLE__
-		m_ssl_ctx.load_verify_file("/etc/ssl/cert.pem", ec);
-#ifndef TORRENT_DISABLE_LOGGING
-		if (ec) session_log("SSL load_verify_file failed: %s", ec.message().c_str());
-#endif
-		ec.clear();
-		m_ssl_ctx.add_verify_path("/etc/ssl/certs", ec);
-#ifndef TORRENT_DISABLE_LOGGING
-		if (ec) session_log("SSL add_verify_path failed: %s", ec.message().c_str());
-#endif
-		ec.clear();
+		bool load_cert_bundle = true;
 #if defined TORRENT_USE_OPENSSL && TARGET_OS_OSX
 		// load certificates from the macOS system trust settings, mirroring
 		// the Windows system certificate store loading above. /etc/ssl/cert.pem
 		// is a static subset of the system roots and may lack recently added CAs
 		{
 			X509_STORE* store = SSL_CTX_get_cert_store(m_ssl_ctx.native_handle());
+			int num_added = 0;
 			for (auto const domain : {kSecTrustSettingsDomainSystem
 				, kSecTrustSettingsDomainAdmin, kSecTrustSettingsDomainUser})
 			{
@@ -777,14 +772,33 @@ bool ssl_server_name_callback(ssl::stream_handle_type stream_handle, std::string
 						, &X509_free);
 					// this is best effort
 					if (!x509) continue;
-					X509_STORE_add_cert(store, x509.get());
+					if (X509_STORE_add_cert(store, x509.get()) == 1) ++num_added;
 				}
 			}
-			// duplicates against /etc/ssl/cert.pem are expected; don't leave
-			// stale errors in the OpenSSL error queue
+			// the same certificate may appear in more than one domain; don't
+			// leave stale errors in the OpenSSL error queue
 			ERR_clear_error();
+#ifndef TORRENT_DISABLE_LOGGING
+			session_log("SSL loaded %d certificates from system trust settings", num_added);
+#endif
+			// /etc/ssl/cert.pem would re-add system roots that were explicitly
+			// distrusted in the admin or user trust settings
+			load_cert_bundle = num_added == 0;
 		}
 #endif // TORRENT_USE_OPENSSL && TARGET_OS_OSX
+		if (load_cert_bundle)
+		{
+			m_ssl_ctx.load_verify_file("/etc/ssl/cert.pem", ec);
+#ifndef TORRENT_DISABLE_LOGGING
+			if (ec) session_log("SSL load_verify_file failed: %s", ec.message().c_str());
+#endif
+			ec.clear();
+			m_ssl_ctx.add_verify_path("/etc/ssl/certs", ec);
+#ifndef TORRENT_DISABLE_LOGGING
+			if (ec) session_log("SSL add_verify_path failed: %s", ec.message().c_str());
+#endif
+			ec.clear();
+		}
 #endif // __APPLE__
 #ifdef __linux__
 		// Debian, Ubuntu, Alpine, openSUSE
