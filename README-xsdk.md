@@ -22,6 +22,10 @@ Boost.Asio comes from [boost-xenon](https://github.com/JuggyMcNutty/boost-xenon)
   each IPv4 interface (eth0), as the simulator build does; that marks it as reaching the internet, so trackers and
   the DHT are used. The interface flags libtorrent reads that xsdk hasn't got are skipped.
 - **`random.cpp`:** a `TORRENT_USE_GETENTROPY` source (256 bytes a call).
+- **TLS on wolfSSL** (`TORRENT_USE_OPENSSL` + `TORRENT_USE_WOLFSSL`, on every platform xqbittorrent builds): wolfSSL's
+  OpenSSL layer reports an old `OPENSSL_VERSION_NUMBER` but has the 1.1 calls used, so `ssl.hpp` accepts it; its
+  `mp_clear` macro is undefined after the OpenSSL headers (it collides with Boost.MP11); `torrent.cpp` casts away a
+  const wolfSSL's `X509_NAME_ENTRY_get_data` doesn't take.
 
 ## Building
 

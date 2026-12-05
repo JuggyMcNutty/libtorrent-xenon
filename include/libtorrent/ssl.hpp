@@ -54,7 +54,9 @@ POSSIBILITY OF SUCH DAMAGE.
 
 #ifdef TORRENT_USE_OPENSSL
 #include <openssl/opensslv.h> // for OPENSSL_VERSION_NUMBER
-#if OPENSSL_VERSION_NUMBER < 0x1010100fL
+// wolfSSL's OpenSSL layer reports an old version number, but has the 1.1 calls
+// libtorrent uses.
+#if OPENSSL_VERSION_NUMBER < 0x1010100fL && !defined TORRENT_USE_WOLFSSL
 #error OpenSSL too old, libtorrent requires least OpenSSL 1.1.1 or later
 #endif
 #ifdef TORRENT_WINDOWS
@@ -65,6 +67,11 @@ POSSIBILITY OF SUCH DAMAGE.
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
 #include <boost/asio/ssl.hpp>
+#ifdef TORRENT_USE_WOLFSSL
+// wolfSSL's math headers define mp_* macros for its own sources; mp_clear
+// collides with Boost.MP11's (boost/functional/hash pulls it in later).
+#undef mp_clear
+#endif
 #endif
 
 #ifdef TORRENT_USE_GNUTLS
