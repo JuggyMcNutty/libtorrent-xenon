@@ -111,10 +111,22 @@ namespace {
 
 void lsd::start(error_code& ec)
 {
+#if TORRENT_XSDK
+	// XAM gives titles no multicast: the group join fails ("Protocol not available"). Don't open the socket at all.
+	ec = boost::asio::error::operation_not_supported;
+	return;
+#endif
 	using namespace boost::asio::ip::multicast;
 	bool const v4 = m_listen_address.is_v4();
 	m_socket.open(v4 ? udp::v4() : udp::v6(), ec);
 	if (ec) return;
+	// A start that fails part way closes the socket, rather than leave it to the destructor.
+	struct close_on_error
+	{
+		udp::socket& s;
+		error_code& ec;
+		~close_on_error() { if (ec) { error_code ignore; s.close(ignore); } }
+	} guard{m_socket, ec};
 
 	m_socket.set_option(udp::socket::reuse_address(true), ec);
 	if (ec) return;
