@@ -62,7 +62,12 @@ namespace aux {
 		: m_files(p.files)
 		, m_save_path(p.path)
 		, m_file_priority(p.priorities)
+#if TORRENT_XSDK
+		// FATX holds names of at most 42 bytes; ".<40 hex digits>.parts" is 47. 32 digits (128 bits) keep it unique.
+		, m_part_file_name("." + to_hex(p.info_hash).substr(0, 32) + ".parts")
+#else
 		, m_part_file_name("." + to_hex(p.info_hash) + ".parts")
+#endif
 	{
 		if (p.mapped_files) m_mapped_files.reset(new file_storage(*p.mapped_files));
 	}

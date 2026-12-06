@@ -112,7 +112,12 @@ error_code translate_error(std::error_code const& err, bool const write)
 		: m_files(params.files)
 		, m_file_priority(params.priorities)
 		, m_save_path(complete(params.path))
+#if TORRENT_XSDK
+		// FATX holds names of at most 42 bytes; ".<40 hex digits>.parts" is 47. 32 digits (128 bits) keep it unique.
+		, m_part_file_name("." + aux::to_hex(params.info_hash).substr(0, 32) + ".parts")
+#else
 		, m_part_file_name("." + aux::to_hex(params.info_hash) + ".parts")
+#endif
 		, m_pool(pool)
 		, m_allocate_files(params.mode == storage_mode_allocate)
 	{
