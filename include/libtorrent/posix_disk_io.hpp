@@ -36,6 +36,7 @@ POSSIBILITY OF SUCH DAMAGE.
 #include "libtorrent/config.hpp"
 #include "libtorrent/io_context.hpp"
 
+#include <functional>
 #include <memory>
 
 namespace libtorrent {
@@ -49,6 +50,17 @@ namespace libtorrent {
 	// It's implemented using portable C file functions and is single-threaded.
 	TORRENT_EXPORT std::unique_ptr<disk_interface> posix_disk_io_constructor(
 		io_context& ios, settings_interface const&, counters& cnt);
+
+	// the same back-end with its jobs (reads, writes, hashes, checks) run in
+	// order on one disk thread of its own, so the network thread only queues
+	// them. Writes are copied into the disk buffer pool, whose limit
+	// (max_queued_disk_bytes) holds peers back when the disk falls behind.
+	TORRENT_EXPORT std::unique_ptr<disk_interface> posix_disk_io_threaded_constructor(
+		io_context& ios, settings_interface const&, counters& cnt);
+
+	// runs on the threaded back-end's disk thread as it starts (to place it on a
+	// core, say); set before the session is made.
+	TORRENT_EXPORT void set_disk_thread_start_hook(std::function<void()> hook);
 }
 
 #endif
