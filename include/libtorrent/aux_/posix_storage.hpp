@@ -35,6 +35,7 @@ POSSIBILITY OF SUCH DAMAGE.
 #define TORRENT_POSIX_STORAGE
 
 #include "libtorrent/config.hpp"
+#include "libtorrent/time.hpp"
 #include "libtorrent/stat_cache.hpp"
 #include "libtorrent/file_storage.hpp"
 #include "libtorrent/storage_defs.hpp"
@@ -43,8 +44,11 @@ POSSIBILITY OF SUCH DAMAGE.
 #include "libtorrent/aux_/open_mode.hpp" // for aux::open_mode_t
 #include "libtorrent/aux_/file_pointer.hpp"
 #include "libtorrent/aux_/posix_part_file.hpp"
+#include <map>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace libtorrent {
 namespace aux {
@@ -96,6 +100,47 @@ namespace aux {
 		// Lets go of this torrent's files in the open-file cache (before a
 		// move, rename or delete: the console can't do those to an open file).
 		void close_cached_files();
+
+		// Write-behind for unaligned blocks. The console's disk writes a block
+		// that isn't 4 KiB-aligned in its file (every block of a v1 torrent's
+		// file after a small one: no pad files) at a fraction of the speed of
+		// an aligned one. Aligned blocks go straight to disk; unaligned ones
+		// gather into runs of contiguous data per file, and a run goes to
+		// disk as one write from a 4 KiB boundary once it holds flush_bytes (its
+		// unaligned end kept for the next block), when it reaches the file's end,
+		// and otherwise when it's max_pending_age_s old, before anything that
+		// needs the files as they are (release, move, rename, delete, priorities,
+		// close), and oldest first past max_pending_bytes. Reads lay what's held
+		// over what's on disk. As an OS's write-back cache, a power cut can lose
+		// the last few seconds.
+		struct pending_run
+		{
+			std::vector<char> data;
+			time_point since;
+			std::uint64_t seq = 0;
+		};
+		int write_buffered(file_index_t file, std::int64_t offset, span<char const> buf
+			, storage_error& ec);
+		bool write_raw(file_index_t file, std::int64_t offset, char const* data
+			, std::size_t n, storage_error& ec);
+		bool write_run(file_index_t file, std::int64_t start, char const* data
+			, std::size_t n, storage_error& ec);
+		bool has_pending(file_index_t file, std::int64_t from, std::int64_t to) const;
+		int read_with_pending(file_index_t file, std::int64_t offset, span<char> buf
+			, storage_error& ec);
+		bool flush_pending(file_index_t file, std::int64_t from, std::int64_t to
+			, storage_error& ec);
+		bool flush_all_pending(storage_error& ec);
+		bool flush_old_pending(storage_error& ec);
+		// runs by (file, start)
+		std::map<std::pair<file_index_t, std::int64_t>, pending_run> m_pending;
+		std::size_t m_pending_bytes = 0;
+		std::uint64_t m_pending_seq = 0;
+		time_point m_last_age_check;
+		static constexpr std::int64_t align_bytes = 4096;
+		static constexpr std::size_t flush_bytes = 64 * 1024;
+		static constexpr std::size_t max_pending_bytes = 2 * 1024 * 1024;
+		static constexpr int max_pending_age_s = 5;
 #endif
 		bool use_partfile(file_index_t index) const;
 		void use_partfile(file_index_t index, bool b);

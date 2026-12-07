@@ -240,8 +240,16 @@ namespace {
 					post(m_ios, [p = j.piece, e = j.error, hh = std::move(j.handler)]{ hh(p, sha1_hash{}, e); });
 					return;
 				}
+				time_point const read_start = clock_type::now();
 				j.read = read_piece(*st, j);
 				j.bytes = bytes;
+				// the disk thread's read of the piece, as disk read time (the hash's own time is the hash thread's)
+				if (!j.error.ec)
+				{
+					std::int64_t const t = total_microseconds(clock_type::now() - read_start);
+					m_stats_counters.inc_stats_counter(counters::disk_read_time, t);
+					m_stats_counters.inc_stats_counter(counters::disk_job_time, t);
+				}
 				queue_hash(std::move(j));
 			});
 		}
