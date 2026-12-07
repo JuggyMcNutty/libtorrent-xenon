@@ -53,14 +53,16 @@ namespace libtorrent {
 
 	// the same back-end with its jobs (reads, writes, hashes, checks) run in
 	// order on one disk thread of its own, so the network thread only queues
-	// them. Writes are copied into the disk buffer pool, whose limit
+	// them; each piece the disk thread reads for its hash is hashed on a second
+	// thread. Writes are copied into the disk buffer pool, whose limit
 	// (max_queued_disk_bytes) holds peers back when the disk falls behind.
 	TORRENT_EXPORT std::unique_ptr<disk_interface> posix_disk_io_threaded_constructor(
 		io_context& ios, settings_interface const&, counters& cnt);
 
-	// runs on the threaded back-end's disk thread as it starts (to place it on a
-	// core, say); set before the session is made.
-	TORRENT_EXPORT void set_disk_thread_start_hook(std::function<void()> hook);
+	// runs on the threaded back-end's disk thread (with 0) and its hash thread
+	// (with 1) as they start (to place them on cores, say); set before the
+	// session is made.
+	TORRENT_EXPORT void set_disk_thread_start_hook(std::function<void(int)> hook);
 }
 
 #endif

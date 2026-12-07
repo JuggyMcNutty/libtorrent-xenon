@@ -65,17 +65,17 @@ namespace {
 
 	using aux::posix_storage;
 
-	// what the disk thread runs as it starts (set_disk_thread_start_hook)
-	std::function<void()>& disk_thread_start_hook();
+	// what the disk (0) and hash (1) threads run as they start (set_disk_thread_start_hook)
+	std::function<void(int)>& disk_thread_start_hook();
 
 } // anonymous namespace
 
 	struct TORRENT_EXTRA_EXPORT posix_disk_io final
 		: disk_interface
 	{
-		// threaded: every storage job (reads, writes, hashes, checks, moves) runs in
-		// order on one disk thread of its own, the network thread only queueing
-		// them. One thread keeps each torrent's files, part file and stat cache
+		// threaded: every storage job (reads, writes, hashes' reads, checks, moves)
+		// runs in order on one disk thread of its own, the network thread only
+		// queueing them; a piece read for its hash is hashed on a second thread. One thread keeps each torrent's files, part file and stat cache
 		// single-threaded as before; the buffer pool, the open-file cache, the
 		// counters and the settings are locked already. A hash queued after a
 		// piece's writes runs after them. Written for the Xbox 360 (xsdk), where the
@@ -88,7 +88,11 @@ namespace {
 			, m_threaded(threaded)
 		{
 			settings_updated();
-			if (m_threaded) m_thread = std::thread([this]{ thread_fun(); });
+			if (m_threaded)
+			{
+				m_thread = std::thread([this]{ thread_fun(); });
+				m_hash_thread = std::thread([this]{ hash_thread_fun(); });
+			}
 		}
 
 		~posix_disk_io() override { stop_thread(); }
@@ -188,63 +192,52 @@ namespace {
 			, span<sha256_hash> block_hashes, disk_job_flags_t flags
 			, std::function<void(piece_index_t, sha1_hash const&, storage_error const&)> handler) override
 		{
-			disk_buffer_holder buffer = disk_buffer_holder(m_buffer_pool, m_buffer_pool.allocate_buffer("hash buffer"), default_block_size);
-			if (!buffer)
+			if (!m_threaded)
 			{
+				// as upstream: read and hash block by block, now
+				disk_buffer_holder buffer = disk_buffer_holder(m_buffer_pool, m_buffer_pool.allocate_buffer("hash buffer"), default_block_size);
+				if (!buffer)
+				{
+					storage_error error;
+					error.ec = errors::no_memory;
+					error.operation = operation_t::alloc_cache_piece;
+					post(m_ios, [=, h = std::move(handler)]{ h(piece, sha1_hash{}, error); });
+					return;
+				}
+				hash_job j;
+				j.piece = piece;
+				j.block_hashes = block_hashes;
+				j.v1 = bool(flags & disk_interface::v1_hash);
+				posix_storage* st = get(storage).get();
+				time_point const start_time = clock_type::now();
 				storage_error error;
-				error.ec = errors::no_memory;
-				error.operation = operation_t::alloc_cache_piece;
-				post(m_ios, [=, h = std::move(handler)]{ h(piece, sha1_hash{}, error); });
+				sha1_hash const hash = read_and_hash(*st, j, {buffer.data(), default_block_size}, error);
+				count_hash(j.blocks, start_time, error);
+				post(m_ios, [=, h = std::move(handler)]{ h(piece, hash, error); });
 				return;
 			}
-			run([this, st = get(storage), piece, block_hashes, flags, h = std::move(handler)
-				, buffer = std::move(buffer)] () mutable
+			// Threaded: the disk thread reads the piece (in order after its writes), the hash thread hashes it, so
+			// writes don't wait behind hashing.
+			run([this, st = get(storage), piece, block_hashes, flags, h = std::move(handler)] () mutable
 			{
-				time_point const start_time = clock_type::now();
-				bool const v1 = bool(flags & disk_interface::v1_hash);
-				bool const v2 = !block_hashes.empty();
-				hasher ph;
-				storage_error error;
-
-				int const piece_size = v1 ? st->files().piece_size(piece) : 0;
-				int const piece_size2 = v2 ? st->files().piece_size2(piece) : 0;
-				int const blocks_in_piece = v1 ? (piece_size + default_block_size - 1) / default_block_size : 0;
-				int const blocks_in_piece2 = v2 ? st->files().blocks_in_piece2(piece) : 0;
-
-				TORRENT_ASSERT(!v2 || int(block_hashes.size()) >= blocks_in_piece2);
-
-				int offset = 0;
-				int const blocks_to_read = std::max(blocks_in_piece, blocks_in_piece2);
-				for (int i = 0; i < blocks_to_read; ++i)
+				hash_job j;
+				j.piece = piece;
+				j.block_hashes = block_hashes;
+				j.v1 = bool(flags & disk_interface::v1_hash);
+				j.handler = std::move(h);
+				j.start_time = clock_type::now();
+				int const bytes = piece_bytes(*st, j);
+				j.data.reset(new (std::nothrow) char[std::size_t(std::max(bytes, 1))]);
+				if (!j.data)
 				{
-					bool const v2_block = i < blocks_in_piece2;
-
-					auto const len = v1 ? std::min(default_block_size, piece_size - offset) : 0;
-					auto const len2 = v2_block ? std::min(default_block_size, piece_size2 - offset) : 0;
-
-					span<char> const b = {buffer.data(), std::max(len, len2)};
-					int const ret = st->read(m_settings, b, piece, offset, error);
-					offset += default_block_size;
-					if (ret <= 0) break;
-					if (v1)
-						ph.update(b.first(std::min(ret, len)));
-					if (v2_block)
-						block_hashes[i] = hasher256(b.first(std::min(ret, len2))).final();
+					j.error.ec = errors::no_memory;
+					j.error.operation = operation_t::alloc_cache_piece;
+					post(m_ios, [p = j.piece, e = j.error, hh = std::move(j.handler)]{ hh(p, sha1_hash{}, e); });
+					return;
 				}
-
-				sha1_hash const hash = v1 ? ph.final() : sha1_hash();
-
-				if (!error.ec)
-				{
-					std::int64_t const read_time = total_microseconds(clock_type::now() - start_time);
-					m_stats_counters.inc_stats_counter(counters::num_read_back, blocks_to_read);
-					m_stats_counters.inc_stats_counter(counters::num_blocks_read, blocks_to_read);
-					m_stats_counters.inc_stats_counter(counters::num_read_ops, blocks_to_read);
-					m_stats_counters.inc_stats_counter(counters::disk_hash_time, read_time);
-					m_stats_counters.inc_stats_counter(counters::disk_job_time, read_time);
-				}
-				buffer.reset();
-				post(m_ios, [=, h = std::move(h)]{ h(piece, hash, error); });
+				j.read = read_piece(*st, j);
+				j.bytes = bytes;
+				queue_hash(std::move(j));
 			});
 		}
 
@@ -424,6 +417,152 @@ namespace {
 
 		using job = std::move_only_function<void()>;
 
+		// A piece read on the disk thread, waiting for the hash thread: its blocks one after another in data, each
+		// default_block_size apart, the v1 piece and the v2 blocks' lengths as libtorrent's own loop takes them.
+		struct hash_job
+		{
+			piece_index_t piece;
+			span<sha256_hash> block_hashes;
+			bool v1 = false;
+			int piece_size = 0;
+			int piece_size2 = 0;
+			int blocks = 0;
+			int blocks2 = 0;
+			int read = 0; // blocks read
+			int short_last = 0; // bytes of the last block read, if it came back short
+			int bytes = 0;
+			std::unique_ptr<char[]> data;
+			storage_error error;
+			time_point start_time;
+			std::function<void(piece_index_t, sha1_hash const&, storage_error const&)> handler;
+		};
+
+		int piece_bytes(posix_storage& st, hash_job& j) const
+		{
+			bool const v2 = !j.block_hashes.empty();
+			j.piece_size = j.v1 ? st.files().piece_size(j.piece) : 0;
+			j.piece_size2 = v2 ? st.files().piece_size2(j.piece) : 0;
+			j.blocks = j.v1 ? (j.piece_size + default_block_size - 1) / default_block_size : 0;
+			j.blocks2 = v2 ? st.files().blocks_in_piece2(j.piece) : 0;
+			TORRENT_ASSERT(!v2 || int(j.block_hashes.size()) >= j.blocks2);
+			return std::max(j.blocks, j.blocks2) * default_block_size;
+		}
+
+		// what upstream's loop reads of block i: the larger of its v1 and v2 lengths
+		int block_len(hash_job const& j, int const i) const
+		{
+			int const offset = i * default_block_size;
+			int const len = j.v1 ? std::min(default_block_size, j.piece_size - offset) : 0;
+			int const len2 = i < j.blocks2 ? std::min(default_block_size, j.piece_size2 - offset) : 0;
+			return std::max(len, len2);
+		}
+
+		// reads the piece's blocks into j.data; returns how many it read, stopping at the first short or failed one
+		int read_piece(posix_storage& st, hash_job& j)
+		{
+			int const n = std::max(j.blocks, j.blocks2);
+			for (int i = 0; i < n; ++i)
+			{
+				int const len = block_len(j, i);
+				span<char> const b = {j.data.get() + std::ptrdiff_t(i) * default_block_size, len};
+				int const ret = st.read(m_settings, b, j.piece, i * default_block_size, j.error);
+				if (ret <= 0) return i;
+				if (ret < len) { j.short_last = ret; return i + 1; }
+			}
+			return n;
+		}
+
+		// hashes j's blocks as upstream's loop does (a short read counts what it got, then stops)
+		sha1_hash hash_piece(hash_job& j) const
+		{
+			hasher ph;
+			for (int i = 0; i < j.read; ++i)
+			{
+				int const len = j.v1 ? std::min(default_block_size, j.piece_size - i * default_block_size) : 0;
+				int const len2 = i < j.blocks2 ? std::min(default_block_size, j.piece_size2 - i * default_block_size) : 0;
+				int const got = (i == j.read - 1 && j.short_last > 0) ? j.short_last : std::max(len, len2);
+				span<char const> const b = {j.data.get() + std::ptrdiff_t(i) * default_block_size, got};
+				if (j.v1) ph.update(b.first(std::min(got, len)));
+				if (i < j.blocks2) j.block_hashes[i] = hasher256(b.first(std::min(got, len2))).final();
+			}
+			return j.v1 ? ph.final() : sha1_hash();
+		}
+
+		// the single-threaded path: read and hash block by block into buf
+		sha1_hash read_and_hash(posix_storage& st, hash_job& j, span<char> buf, storage_error& error)
+		{
+			piece_bytes(st, j);
+			hasher ph;
+			int const n = std::max(j.blocks, j.blocks2);
+			int offset = 0;
+			for (int i = 0; i < n; ++i)
+			{
+				int const len = j.v1 ? std::min(default_block_size, j.piece_size - offset) : 0;
+				int const len2 = i < j.blocks2 ? std::min(default_block_size, j.piece_size2 - offset) : 0;
+				span<char> const b = buf.first(std::max(len, len2));
+				int const ret = st.read(m_settings, b, j.piece, offset, error);
+				offset += default_block_size;
+				if (ret <= 0) break;
+				if (j.v1) ph.update(b.first(std::min(ret, len)));
+				if (i < j.blocks2) j.block_hashes[i] = hasher256(b.first(std::min(ret, len2))).final();
+			}
+			j.blocks = n;
+			return j.v1 ? ph.final() : sha1_hash();
+		}
+
+		void count_hash(int const blocks, time_point const start_time, storage_error const& error)
+		{
+			if (error.ec) return;
+			std::int64_t const t = total_microseconds(clock_type::now() - start_time);
+			m_stats_counters.inc_stats_counter(counters::num_read_back, blocks);
+			m_stats_counters.inc_stats_counter(counters::num_blocks_read, blocks);
+			m_stats_counters.inc_stats_counter(counters::num_read_ops, blocks);
+			m_stats_counters.inc_stats_counter(counters::disk_hash_time, t);
+			m_stats_counters.inc_stats_counter(counters::disk_job_time, t);
+		}
+
+		// Hands a read piece to the hash thread. Pieces waiting there are held to max_hash_bytes (and always at least
+		// one): past it the disk thread waits here, so memory stays bounded and libtorrent's disk queue backs up as
+		// it would behind a slow disk.
+		void queue_hash(hash_job j)
+		{
+			std::unique_lock<std::mutex> l(m_hash_mutex);
+			m_hash_room.wait(l, [&]{ return m_hash_stop || m_hash_queued_bytes == 0
+				|| m_hash_queued_bytes + j.bytes <= max_hash_bytes; });
+			m_hash_queued_bytes += j.bytes;
+			m_hash_jobs.push_back(std::move(j));
+			l.unlock();
+			m_hash_cv.notify_one();
+		}
+
+		void hash_thread_fun()
+		{
+			if (auto const& hook = disk_thread_start_hook()) hook(1);
+			std::unique_lock<std::mutex> l(m_hash_mutex);
+			for (;;)
+			{
+				m_hash_cv.wait(l, [this]{ return m_hash_stop || !m_hash_jobs.empty(); });
+				// what's queued when asked to stop still runs, so every handler is posted
+				if (m_hash_jobs.empty()) return;
+				hash_job j = std::move(m_hash_jobs.front());
+				m_hash_jobs.pop_front();
+				l.unlock();
+				// the hash's own time (the read was the disk thread's)
+				time_point const hash_start = clock_type::now();
+				sha1_hash const hash = hash_piece(j);
+				count_hash(j.read, hash_start, j.error);
+				int const bytes = j.bytes;
+				j.data.reset();
+				post(m_ios, [p = j.piece, hash, e = j.error, h = std::move(j.handler)]{ h(p, hash, e); });
+				l.lock();
+				m_hash_queued_bytes -= bytes;
+				m_hash_room.notify_all();
+			}
+		}
+
+		// 16 MiB: a few pieces of the usual sizes; a bigger piece still goes, alone
+		static constexpr int max_hash_bytes = 16 * 1024 * 1024;
+
 		std::shared_ptr<posix_storage> get(storage_index_t const storage)
 		{
 			std::lock_guard<std::mutex> l(m_torrents_mutex);
@@ -459,7 +598,7 @@ namespace {
 
 		void thread_fun()
 		{
-			if (auto const& hook = disk_thread_start_hook()) hook();
+			if (auto const& hook = disk_thread_start_hook()) hook(0);
 			std::unique_lock<std::mutex> l(m_job_mutex);
 			for (;;)
 			{
@@ -484,7 +623,15 @@ namespace {
 				m_stop = true;
 			}
 			m_job_cv.notify_one();
+			// the disk thread first: what it still runs may queue hashes
 			m_thread.join();
+			{
+				std::lock_guard<std::mutex> l(m_hash_mutex);
+				m_hash_stop = true;
+			}
+			m_hash_cv.notify_one();
+			m_hash_room.notify_all();
+			m_hash_thread.join();
 		}
 
 		mutable std::mutex m_torrents_mutex;
@@ -509,12 +656,20 @@ namespace {
 		std::deque<job> m_jobs;
 		bool m_stop = false;
 		std::thread m_thread;
+
+		std::mutex m_hash_mutex;
+		std::condition_variable m_hash_cv;
+		std::condition_variable m_hash_room;
+		std::deque<hash_job> m_hash_jobs;
+		int m_hash_queued_bytes = 0;
+		bool m_hash_stop = false;
+		std::thread m_hash_thread;
 	};
 
 namespace {
-	std::function<void()>& disk_thread_start_hook()
+	std::function<void(int)>& disk_thread_start_hook()
 	{
-		static std::function<void()> hook;
+		static std::function<void(int)> hook;
 		return hook;
 	}
 }
@@ -531,7 +686,7 @@ namespace {
 		return std::make_unique<posix_disk_io>(ios, sett, cnt, true);
 	}
 
-	TORRENT_EXPORT void set_disk_thread_start_hook(std::function<void()> hook)
+	TORRENT_EXPORT void set_disk_thread_start_hook(std::function<void(int)> hook)
 	{
 		disk_thread_start_hook() = std::move(hook);
 	}
