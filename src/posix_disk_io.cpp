@@ -51,6 +51,7 @@ POSSIBILITY OF SUCH DAMAGE.
 
 #include "libtorrent/aux_/throw.hpp"
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -65,7 +66,7 @@ namespace {
 
 	using aux::posix_storage;
 
-	// what the disk (0) and hash (1) threads run as they start (set_disk_thread_start_hook)
+	// what the disk (0) and hash (1, 2, ...) threads run as they start (set_disk_thread_start_hook)
 	std::function<void(int)>& disk_thread_start_hook();
 
 } // anonymous namespace
@@ -75,7 +76,8 @@ namespace {
 	{
 		// threaded: every storage job (reads, writes, hashes' reads, checks, moves)
 		// runs in order on one disk thread of its own, the network thread only
-		// queueing them; a piece read for its hash is hashed on a second thread. One thread keeps each torrent's files, part file and stat cache
+		// queueing them; a piece read for its hash is hashed on one of
+		// hashing_threads more. One thread keeps each torrent's files, part file and stat cache
 		// single-threaded as before; the buffer pool, the open-file cache, the
 		// counters and the settings are locked already. A hash queued after a
 		// piece's writes runs after them. Written for the Xbox 360 (xsdk), where the
@@ -91,7 +93,10 @@ namespace {
 			if (m_threaded)
 			{
 				m_thread = std::thread([this]{ thread_fun(); });
-				m_hash_thread = std::thread([this]{ hash_thread_fun(); });
+				// hashing_threads of them (1 to 4): pieces are hashed independently, their handlers posted as each ends
+				int const n = std::clamp(m_settings.get_int(settings_pack::hashing_threads), 1, 4);
+				for (int i = 0; i < n; ++i)
+					m_hash_threads.emplace_back([this, i]{ hash_thread_fun(i); });
 			}
 		}
 
@@ -535,9 +540,9 @@ namespace {
 			m_hash_cv.notify_one();
 		}
 
-		void hash_thread_fun()
+		void hash_thread_fun(int const index)
 		{
-			if (auto const& hook = disk_thread_start_hook()) hook(1);
+			if (auto const& hook = disk_thread_start_hook()) hook(1 + index);
 			std::unique_lock<std::mutex> l(m_hash_mutex);
 			for (;;)
 			{
@@ -629,9 +634,10 @@ namespace {
 				std::lock_guard<std::mutex> l(m_hash_mutex);
 				m_hash_stop = true;
 			}
-			m_hash_cv.notify_one();
+			m_hash_cv.notify_all();
 			m_hash_room.notify_all();
-			m_hash_thread.join();
+			for (auto& t : m_hash_threads) t.join();
+			m_hash_threads.clear();
 		}
 
 		mutable std::mutex m_torrents_mutex;
@@ -663,7 +669,7 @@ namespace {
 		std::deque<hash_job> m_hash_jobs;
 		int m_hash_queued_bytes = 0;
 		bool m_hash_stop = false;
-		std::thread m_hash_thread;
+		std::vector<std::thread> m_hash_threads;
 	};
 
 namespace {
